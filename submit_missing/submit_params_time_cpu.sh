@@ -1,9 +1,9 @@
 #!/bin/bash
 #BSUB -q hpc
 #BSUB -J "params_time_sweep[1-16]%16"
-#BSUB -W 24:00
-#BSUB -n 10
-#BSUB -R "rusage[mem=8GB]"
+#BSUB -W 12:00
+#BSUB -n 4
+#BSUB -R "rusage[mem=4GB]"
 #BSUB -R "span[hosts=1]"
 #BSUB -o logs/%J_%I_params_time.out
 #BSUB -e logs/%J_%I_params_time.err
@@ -95,7 +95,7 @@ REGRESSION_DATASET="${REGRESSION_DATASET:-abalone}"
 CLASSIFICATION_DATASET="${CLASSIFICATION_DATASET:-winequalityc}"
 OUTPUT_ROOT="${OUTPUT_ROOT:-$HOME/GTN/param_time_plots_runs}"
 
-export OMP_NUM_THREADS="${OMP_NUM_THREADS:-10}"
+export OMP_NUM_THREADS="${OMP_NUM_THREADS:-4}"
 export MKL_NUM_THREADS="$OMP_NUM_THREADS"
 export OPENBLAS_NUM_THREADS="$OMP_NUM_THREADS"
 export NUMEXPR_NUM_THREADS="$OMP_NUM_THREADS"
