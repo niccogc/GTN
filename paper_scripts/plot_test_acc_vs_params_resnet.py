@@ -314,7 +314,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--datasets", nargs="+", default=["MNIST", "FASHION_MNIST"],
                         choices=list(DATASET_INFO))
-    parser.add_argument("--widths", nargs="+", type=int, default=[8, 16, 32, 64],
+    parser.add_argument("--widths", nargs="+", type=int,
+                        default=[2, 4, 6, 8, 16, 32, 64],
                         help="base widths (stage widths are x1,x2,x4,x8)")
     parser.add_argument("--blocks", type=int, default=2,
                         help="ResNet blocks per stage (2 = ResNet-18)")
