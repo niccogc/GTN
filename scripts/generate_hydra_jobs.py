@@ -120,7 +120,7 @@ HPC_TEMPLATE = """#!/bin/sh
 #BSUB -e logs/{job_name}_%J.err
 #BSUB -u {email}
 
-export HOME=/zhome/6b/e/212868
+export HOME=/zhome/6b/e/--
 cd $HOME/GTN
 source .venv/bin/activate
 

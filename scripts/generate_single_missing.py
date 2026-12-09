@@ -29,7 +29,7 @@ ARRAY_SCRIPT_TEMPLATE = '''#!/bin/bash
 #BSUB -o logs/%J_%I.out
 #BSUB -e logs/%J_%I.err
 
-export HOME=/zhome/6b/e/212868
+export HOME=/zhome/6b/e/--
 cd "$HOME/GTN"
 source .venv/bin/activate
 mkdir -p logs

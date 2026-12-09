@@ -283,6 +283,49 @@ def get_reduced_dim(cfg: DictConfig, input_dim: int) -> int:
         return max(2, int(input_dim * 0.5))
 
 
+NOT_TRAINABLE_TAG = "NT"
+
+
+def count_trainable_parameters(model) -> int | None:
+    """Count the *trainable* scalar parameters of a model.
+
+    Tensors tagged ``NT`` (and any tag listed in ``model.not_trainable_tags``)
+    are frozen by both the NTN and GTN trainers and are therefore excluded.
+    This mirrors the trainable-node selection in ``model.base.GTN`` / ``NTN``.
+
+    Returns ``None`` when the model exposes neither a tensor network nor
+    torch parameters.
+    """
+    if model is None:
+        return None
+
+    excluded = set(getattr(model, "not_trainable_tags", None) or [])
+    excluded.add(NOT_TRAINABLE_TAG)
+
+    def _count_tn(tn) -> int:
+        total = 0
+        for tensor in tn.tensors:
+            if excluded.intersection(getattr(tensor, "tags", set())):
+                continue
+            total += int(tensor.size)
+        return total
+
+    tns = []
+    tn = getattr(model, "tn", None)
+    if tn is not None:
+        tns.append(tn)
+    tns.extend(getattr(model, "tns", None) or [])
+
+    if tns:
+        return sum(_count_tn(t) for t in tns)
+
+    # Fall back to torch modules (e.g. CNN baselines / GTN wrappers).
+    if isinstance(model, nn.Module):
+        return sum(p.numel() for p in model.parameters() if p.requires_grad)
+
+    return None
+
+
 def build_model_params(
     cfg: DictConfig,
     input_dim: int,
@@ -1536,7 +1579,7 @@ def _main_impl(cfg: DictConfig):
     torch.manual_seed(cfg.seed)
     np.random.seed(cfg.seed)
 
-    if cfg.trainer.get("evaluate_test", False):
+    if cfg.trainer.get("evaluate_test", False) and cfg.get("use_best_config", True):
         best = load_best_config(cfg.trainer.type, cfg.model.name, cfg.dataset.name)
         if best:
             cfg.model.L = best["L"]
@@ -1664,6 +1707,12 @@ def _main_impl(cfg: DictConfig):
             result = run_dmrg(cfg, model, data, output_dir)
         else:
             raise ValueError(f"Unknown trainer type: {cfg.trainer.type}")
+
+    # Record trainable parameter count (needed for parameter-vs-accuracy plots).
+    # NT-tagged tensors (e.g. the MMPO2 mask) are frozen and excluded.
+    if result.get("n_parameters") is None:
+        trainable_model = model if model is not None else result.get("_gtn_model")
+        result["n_parameters"] = count_trainable_parameters(trainable_model)
 
     if cfg.get("save_model", False) and result.get("success", False):
         try:

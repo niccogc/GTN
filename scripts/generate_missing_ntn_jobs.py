@@ -80,7 +80,7 @@ SCRIPT_TEMPLATE = '''#!/bin/bash
 #BSUB -o logs/%J_{model_lower}_{dataset}.out
 #BSUB -e logs/%J_{model_lower}_{dataset}.err
 
-export HOME=/zhome/6b/e/212868
+export HOME=/zhome/6b/e/--
 cd "$HOME/GTN"
 source .venv/bin/activate
 
