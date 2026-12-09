@@ -17,7 +17,7 @@
 #   models    : CPD, MPS (= MPO2), LMPO2, MMPO2
 #   trainers  : N = NTN (Newton), G = GTN (gradient)
 #   L         : 2, 3, 4
-#   R (bond)  : 2, 4, 6, 8
+#   R (bond)  : 2, 4, 6, 8; for CPD the actual rank is R**2
 #   seeds     : 42, 10090, 32874
 #
 # Each array task owns one (model, trainer, task) block and runs its

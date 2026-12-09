@@ -14,6 +14,9 @@ Gradient/GTN, marker shape), with the ``L`` and ``R`` values written next to
 the point as ``(L, R)``.  The y-axis runs from -0.05 to 1.1; regression
 configurations with negative test R^2 are treated as failed and omitted.
 
+CPD is run with rank ``R**2`` (so R=2,3,4 maps to rank 4,9,16); every other
+model uses bond dimension ``R``.  The label/axis keeps the conceptual R value.
+
 Alternative layouts are available with ``--layout grouped`` (one panel per
 ``L``, all models overlaid) and ``--layout per-model`` (one row per model).
 
@@ -143,6 +146,16 @@ class Job:
         )
 
     @property
+    def model_bond_dim(self) -> int:
+        """Actual bond dimension/rank passed to run.py.
+
+        The sweep axis R is kept at 2,4,6,8 for every model.  For CPD the
+        rank is R**2, so it is compared against the other models at the same
+        conceptual R.
+        """
+        return self.R * self.R if self.model_cfg == "cpda" else self.R
+
+    @property
     def log_file(self) -> Path:
         return OUTPUT_ROOT / "logs" / (
             f"{self.trainer}_{self.dataset}_{self.model_cfg}"
@@ -243,7 +256,17 @@ def _is_complete(job: Job) -> bool:
             data = json.load(f)
     except (json.JSONDecodeError, OSError):
         return False
-    return bool(data.get("success")) and data.get("test_quality") is not None
+    if not (data.get("success") and data.get("test_quality") is not None):
+        return False
+    # CPD changed from rank=R to rank=R**2; treat old-rank results as
+    # incomplete so they are re-run.
+    if job.model_cfg == "cpda":
+        stored_bond = (
+            data.get("config", {}).get("model", {}).get("bond_dim")
+        )
+        if stored_bond is None or int(stored_bond) != job.R * job.R:
+            return False
+    return True
 
 
 def run_job(job: Job, threads: int) -> tuple[Job, str]:
@@ -261,7 +284,7 @@ def run_job(job: Job, threads: int) -> tuple[Job, str]:
         f"dataset={job.dataset}",
         f"trainer={job.trainer}",
         f"model.L={job.L}",
-        f"model.bond_dim={job.R}",
+        f"model.bond_dim={job.model_bond_dim}",
         f"seed={job.seed}",
         *RUN_OVERRIDES,
         f"hydra.run.dir={job.output_dir}",
@@ -371,9 +394,21 @@ def load_points(jobs: list[Job]) -> list[Point]:
         if quality is None:
             continue
 
-        cfg_model = data.get("config", {}).get("model", {})
-        L = int(cfg_model.get("L", job.L))
-        R = int(cfg_model.get("bond_dim", job.R))
+        # Keep the conceptual sweep values from the directory.  For CPD the
+        # stored config.bond_dim is R**2, but the plot axis/label should stay
+        # at R = 2,4,6,8.
+        L = job.L
+        R = job.R
+        stored_bond = (
+            data.get("config", {}).get("model", {}).get("bond_dim")
+        )
+        if (
+            job.model_cfg == "cpda"
+            and stored_bond is not None
+            and int(stored_bond) != R * R
+        ):
+            # Old CPD results that used rank=R instead of rank=R**2.
+            continue
         n_parameters = data.get("n_parameters")
         total_time = data.get("total_time")
         if n_parameters is None or total_time is None:
@@ -785,7 +820,9 @@ def make_figure_scatter(
             marker="o",
             linestyle="none",
             markersize=6,
-            label=name,
+            label=(
+                r"CPD (rank $R^2$)" if name == "CPD" else name
+            ),
         )
         for idx, name in enumerate(models)
     ]
