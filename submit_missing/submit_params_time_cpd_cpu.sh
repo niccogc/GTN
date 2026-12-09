@@ -1,9 +1,9 @@
 #!/bin/bash
 #BSUB -q hpc
 #BSUB -J "params_time_cpd[1-4]%4"
-#BSUB -W 24:00
-#BSUB -n 10
-#BSUB -R "rusage[mem=8GB]"
+#BSUB -W 12:00
+#BSUB -n 2
+#BSUB -R "rusage[mem=1GB]"
 #BSUB -R "span[hosts=1]"
 #BSUB -o logs/%J_%I_params_time_cpd.out
 #BSUB -e logs/%J_%I_params_time_cpd.err
@@ -74,7 +74,7 @@ REGRESSION_DATASET="${REGRESSION_DATASET:-abalone}"
 CLASSIFICATION_DATASET="${CLASSIFICATION_DATASET:-winequalityc}"
 OUTPUT_ROOT="${OUTPUT_ROOT:-$HOME/GTN/param_time_plots_runs}"
 
-export OMP_NUM_THREADS="${OMP_NUM_THREADS:-10}"
+export OMP_NUM_THREADS="${OMP_NUM_THREADS:-2}"
 export MKL_NUM_THREADS="$OMP_NUM_THREADS"
 export OPENBLAS_NUM_THREADS="$OMP_NUM_THREADS"
 export NUMEXPR_NUM_THREADS="$OMP_NUM_THREADS"
