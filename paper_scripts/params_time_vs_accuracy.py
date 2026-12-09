@@ -58,6 +58,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.lines import Line2D
+from matplotlib.colors import Normalize
+from matplotlib.cm import ScalarMappable
 
 # =============================================================================
 # Configuration (edit here, or override with the CLI flags documented below)
@@ -113,6 +115,7 @@ R_MARKERS = ["o", "s", "^", "D"]
 TRAINER_LINESTYLES = {"N": "-", "G": "--"}
 # Colours used when all models share a panel in the grouped layout.
 MODEL_COLORS = ["#1f77b4", "#e07b00", "#2ca02c", "#9467bd"]
+MODEL_MARKERS = {"CPD": "o", "MPS": "s", "LMPO2": "^", "MMPO2": "D"}
 
 # Extra padding around each label's bounding box when checking collisions.
 LABEL_PAD_PX = 2.0
@@ -1109,6 +1112,124 @@ def make_figure(
     plt.close(fig)
 
 
+def make_time_vs_params_figure(
+    agg: dict[tuple, dict],
+    tasks: dict[str, str],
+    models: dict[str, str],
+    trainers: dict[str, str],
+    l_values: list[int],
+    r_values: list[int],
+    output_path: Path,
+    save_png: bool = False,
+) -> None:
+    """Time vs trainable parameters; colour darkness encodes test quality."""
+    nrows = len(tasks)
+    fig, axes = plt.subplots(
+        nrows, 1, figsize=(8.6, 5.3 * nrows), squeeze=False
+    )
+    quality_values = [rec["quality_mean"] for rec in agg.values()]
+    q_min = max(0.0, min(quality_values) - 0.02)
+    q_max = min(1.0, max(quality_values) + 0.02)
+    if q_max <= q_min:
+        q_max = q_min + 0.01
+    norm = Normalize(vmin=q_min, vmax=q_max)
+    cmap = plt.get_cmap("Blues")
+
+    for row, task in enumerate(tasks):
+        ax = axes[row][0]
+        for model_display in models:
+            marker = MODEL_MARKERS.get(model_display, "o")
+            for trainer_key in trainers:
+                is_newton = trainer_key == "N"
+                for L in l_values:
+                    for R in r_values:
+                        rec = agg.get((task, model_display, trainer_key, L, R))
+                        if rec is None:
+                            continue
+                        color = cmap(norm(rec["quality_mean"]))
+                        ax.scatter(
+                            rec["time_mean"],
+                            rec["n_parameters"],
+                            s=85,
+                            marker=marker,
+                            facecolors=color if is_newton else "none",
+                            edgecolors=color,
+                            linewidths=1.7,
+                            alpha=0.95,
+                            zorder=3,
+                        )
+
+        ax.set_xscale("log")
+        ax.set_yscale("log")
+        ax.set_xlabel("Training time (s)")
+        ax.set_ylabel("Trainable parameters")
+        ax.set_title(f"{tasks[task]} ({task})")
+        ax.grid(True, alpha=0.3)
+
+    sm = ScalarMappable(norm=norm, cmap=cmap)
+    sm.set_array([])
+    fig.subplots_adjust(right=0.82, bottom=0.09, top=0.93, hspace=0.32)
+    cax = fig.add_axes([0.845, 0.12, 0.025, 0.72])
+    cbar = fig.colorbar(sm, cax=cax)
+    cbar.set_label("Test quality (darker = better)")
+
+    model_handles = [
+        Line2D(
+            [0],
+            [0],
+            marker=MODEL_MARKERS.get(name, "o"),
+            color="0.3",
+            linestyle="none",
+            markersize=8,
+            label=name,
+        )
+        for name in models
+    ]
+    trainer_handles = [
+        Line2D(
+            [0],
+            [0],
+            marker="o",
+            color="0.3",
+            markerfacecolor="0.3",
+            linestyle="none",
+            markersize=8,
+            label="N (filled)",
+        ),
+        Line2D(
+            [0],
+            [0],
+            marker="o",
+            color="0.3",
+            markerfacecolor="none",
+            markeredgewidth=1.5,
+            linestyle="none",
+            markersize=8,
+            label="G (hollow)",
+        ),
+    ]
+    fig.legend(
+        handles=model_handles + trainer_handles,
+        loc="lower center",
+        ncol=len(model_handles) + len(trainer_handles),
+        fontsize=8,
+        bbox_to_anchor=(0.41, 0.0),
+        frameon=False,
+    )
+    fig.suptitle(
+        "Training time vs trainable parameters (colour = test quality)",
+        fontsize=12,
+        y=0.995,
+    )
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(output_path, bbox_inches="tight")
+    print(f"Saved: {output_path}")
+    if save_png:
+        fig.savefig(output_path.with_suffix(".png"), dpi=150, bbox_inches="tight")
+        print(f"Saved: {output_path.with_suffix('.png')}")
+    plt.close(fig)
+
+
 def write_summary_csv(agg: dict[tuple, dict], path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w") as f:
@@ -1315,6 +1436,17 @@ def main() -> None:
     l_values = sorted({key[3] for key in agg})
     r_values = sorted({key[4] for key in agg})
     write_summary_csv(agg, OUTPUT_ROOT / "summary.csv")
+
+    make_time_vs_params_figure(
+        agg,
+        tasks=datasets,
+        models=models,
+        trainers=trainers,
+        l_values=l_values,
+        r_values=r_values,
+        output_path=IMAGES_DIR / "time_vs_params_quality.pdf",
+        save_png=args.png,
+    )
 
     suffix = args.curves_by
     if args.layout == "scatter":
