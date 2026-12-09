@@ -34,6 +34,7 @@ Run from the repository root:
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import sys
 from itertools import combinations_with_replacement
@@ -44,6 +45,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
+import quimb.tensor as qt
 import torch
 
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -53,6 +55,7 @@ from growing_polynomial import build_mps, polynomial  # noqa: E402
 from model.base.NTN import NTN  # noqa: E402
 from model.losses import MSELoss  # noqa: E402
 from model.standard.MPO2_models import MPO2  # noqa: E402
+from model.standard.CPD import CPDA  # noqa: E402
 from model.utils import (  # noqa: E402
     REGRESSION_METRICS,
     compute_quality,
@@ -63,16 +66,29 @@ from utils.dataset_loader import load_dataset  # noqa: E402
 torch.set_default_dtype(torch.float64)
 
 DEFAULT_DEGREES = list(range(1, 8))
-DEFAULT_SEEDS = [42, 10090, 32874]
+DEFAULT_SEEDS = [42, 10090, 32874, 47311, 47303]
 DEFAULT_IDENTITY_NODES = 10
 DEFAULT_BOND_DIM = 8
+DEFAULT_CPD_RANK = 16
 DEFAULT_JITTER = 0.0
 SOLVE_RMSE_TOL = 1e-10
 DEFAULT_SYNTHETIC_SAMPLES = 400
 DEFAULT_OUTPUT_DIR = PROJECT_ROOT / "growing_vs_mps_out"
 
-MODEL_COLORS = {"growing": "#1f77b4", "mps": "#e07b00", "full": "#2ca02c"}
-MARKERS = {"growing": "o", "mps": "s", "full": "^"}
+MODEL_COLORS = {
+    "growing": "#1f77b4",
+    "mps": "#e07b00",
+    "full": "#2ca02c",
+    "cpd": "#d62728",
+    "grow_cpd": "#9467bd",
+}
+MARKERS = {
+    "growing": "o",
+    "mps": "s",
+    "full": "^",
+    "cpd": "v",
+    "grow_cpd": "D",
+}
 METRIC_KEYS = ("r2_train", "r2_test", "rmse_train", "rmse_test")
 
 
@@ -266,14 +282,13 @@ def run_growing(
     X_test,
     y_test,
     degree: int,
-    n_identity: int,
     bond_dim: int,
     seed: int,
     jitter: float,
-    random_first: bool,
 ):
     torch.manual_seed(seed)
-    n_random = degree  # L = degree: one trainable site per polynomial degree
+    n_identity = max(0, degree - 1)
+    n_random = 1  # only the last node is random
     L = n_identity + n_random
     phys_dim = int(X_train.shape[1]) + 1  # appended bias
     labels = [f"x{i}" for i in range(L)]
@@ -286,9 +301,9 @@ def run_growing(
         out_dim=1,
         init_std=1.0,
         seed=seed,
-        train_identity=False,
+        train_identity=True,
         bias_index=phys_dim - 1,
-        random_first=random_first,
+        random_first=False,
     )
 
     train_loader = make_loader(X_train, y_train, labels)
@@ -304,12 +319,137 @@ def run_growing(
     for tag in train_tags:
         with torch.no_grad():
             ntn.update_tn_node(tag, regularize=True, jitter=jitter)
-        # Stop as soon as the training residual is solved: further Newton
-        # updates have zero gradient and must not change the model.
+
+    train_scores = ntn.evaluate(REGRESSION_METRICS, data_stream=train_loader)
+    test_scores = ntn.evaluate(REGRESSION_METRICS, data_stream=test_loader)
+    return _metric_dict_from_scores(train_scores, test_scores)
+
+
+def build_growing_cpd(
+    n_identity: int,
+    n_random: int,
+    bond_dim: int,
+    phys_dim: int,
+    out_dim: int,
+    init_std: float,
+    seed: int,
+    bias_index: int,
+    random_first: bool = False,
+):
+    """CPD analogue of the growing MPS: bias-only identity prefix + random block."""
+    torch.manual_seed(seed)
+    L = n_identity + n_random
+    tensors = []
+    for i in range(L):
+        is_identity = i < n_identity and not (random_first and i == 0)
+        is_output = i == L - 1
+        if L == 1:
+            shape = (phys_dim, out_dim)
+            inds = (f"x{i}", "out")
+        elif is_output:
+            shape = (phys_dim, bond_dim, out_dim)
+            inds = (f"x{i}", "r", "out")
+        else:
+            shape = (phys_dim, bond_dim)
+            inds = (f"x{i}", "r")
+
+        if is_identity:
+            data = torch.zeros(*shape)
+            data[bias_index, :] = 1.0
+            tags = {f"Node{i}", "NT"}
+        else:
+            data = torch.randn(*shape)
+            data = data / data.norm() * init_std
+            tags = {f"Node{i}"}
+        tensors.append(qt.Tensor(data=data, inds=inds, tags=tags))
+
+    tn = qt.TensorNetwork(tensors)
+    train_tags = [f"Node{i}" for i in range(n_identity, L)]
+    if random_first and n_identity > 0:
+        train_tags.insert(0, "Node0")
+    return tn, train_tags
+
+
+def run_growing_cpd(
+    X_train,
+    y_train,
+    X_test,
+    y_test,
+    degree: int,
+    bond_dim: int,
+    seed: int,
+    jitter: float,
+):
+    torch.manual_seed(seed)
+    n_identity = max(0, degree - 1)
+    n_random = 1
+    L = n_identity + n_random
+    phys_dim = int(X_train.shape[1]) + 1
+    labels = [f"x{i}" for i in range(L)]
+
+    tn, _ = build_growing_cpd(
+        n_identity,
+        n_random,
+        bond_dim,
+        phys_dim,
+        1,
+        1.0,
+        seed,
+        bias_index=phys_dim - 1,
+        random_first=False,
+    )
+    train_loader = make_loader(X_train, y_train, labels)
+    test_loader = make_loader(X_test, y_test, labels)
+    ntn = NTN(
+        tn=tn,
+        output_dims=["out"],
+        input_dims=labels,
+        loss=MSELoss(),
+        data_stream=train_loader,
+    )
+    for i in range(L):
+        with torch.no_grad():
+            ntn.update_tn_node(f"Node{i}", regularize=True, jitter=jitter)
+    train_scores = ntn.evaluate(REGRESSION_METRICS, data_stream=train_loader)
+    test_scores = ntn.evaluate(REGRESSION_METRICS, data_stream=test_loader)
+    return _metric_dict_from_scores(train_scores, test_scores)
+
+
+def run_cpd(
+    X_train,
+    y_train,
+    X_test,
+    y_test,
+    degree: int,
+    bond_dim: int,
+    seed: int,
+    jitter: float,
+):
+    torch.manual_seed(seed)
+    phys_dim = int(X_train.shape[1]) + 1
+    model = CPDA(
+        L=degree,
+        bond_dim=bond_dim,
+        phys_dim=phys_dim,
+        output_dim=1,
+        init_strength=0.1,
+    )
+    labels = model.input_labels
+    train_loader = make_loader(X_train, y_train, labels)
+    test_loader = make_loader(X_test, y_test, labels)
+    ntn = NTN(
+        tn=model.tn,
+        output_dims=model.output_dims,
+        input_dims=model.input_dims,
+        loss=MSELoss(),
+        data_stream=train_loader,
+    )
+    for i in range(degree):
+        with torch.no_grad():
+            ntn.update_tn_node(f"Node{i}", regularize=True, jitter=jitter)
         train_scores = ntn.evaluate(REGRESSION_METRICS, data_stream=train_loader)
         if float(np.sqrt(max(float(train_scores["loss"]), 0.0))) <= SOLVE_RMSE_TOL:
             break
-
     train_scores = ntn.evaluate(REGRESSION_METRICS, data_stream=train_loader)
     test_scores = ntn.evaluate(REGRESSION_METRICS, data_stream=test_loader)
     return _metric_dict_from_scores(train_scores, test_scores)
@@ -375,6 +515,7 @@ def sweep(
     seeds: list[int],
     n_identity: int,
     bond_dim: int,
+    cpd_rank: int,
     jitter: float,
     n_samples: int,
     n_vars: int,
@@ -386,8 +527,14 @@ def sweep(
     growing = {d: {k: [] for k in METRIC_KEYS} for d in degrees}
     generic = {d: {k: [] for k in METRIC_KEYS} for d in degrees}
     full = {d: {k: [] for k in METRIC_KEYS} for d in degrees}
+    cpd = {d: {k: [] for k in METRIC_KEYS} for d in degrees}
+    grow_cpd = {d: {k: [] for k in METRIC_KEYS} for d in degrees}
     grow_solved = {s: False for s in seeds}
     grow_last = {}
+    cpd_solved = {s: False for s in seeds}
+    cpd_last = {}
+    run_rows = []
+    full_metrics_by_degree = {}
 
     for degree in degrees:
         if dataset_name == "synthetic":
@@ -403,28 +550,14 @@ def sweep(
             full_metrics = full_polynomial_regression(
                 Xtr, ytr, Xte, yte, degree
             )
+            full_metrics_by_degree[degree] = full_metrics
             for key in METRIC_KEYS:
                 full[degree][key].append(full_metrics[key])
 
         for seed in seeds:
-            if grow_solved[seed]:
-                grow_metrics = grow_last[seed]
-            else:
-                grow_metrics = run_growing(
-                    Xtr,
-                    ytr,
-                    Xte,
-                    yte,
-                    degree,
-                    n_identity,
-                    bond_dim,
-                    seed,
-                    jitter,
-                    random_first,
-                )
-                if grow_metrics["rmse_train"] <= SOLVE_RMSE_TOL:
-                    grow_solved[seed] = True
-                    grow_last[seed] = grow_metrics
+            grow_metrics = run_growing(
+                Xtr, ytr, Xte, yte, degree, bond_dim, seed, jitter
+            )
             mps_metrics = run_generic_mps(
                 Xtr,
                 ytr,
@@ -437,9 +570,36 @@ def sweep(
                 seed,
                 jitter,
             )
+            grow_cpd_metrics = run_growing_cpd(
+                Xtr, ytr, Xte, yte, degree, cpd_rank, seed, jitter
+            )
+            cpd_metrics = run_cpd(
+                Xtr, ytr, Xte, yte, degree, cpd_rank, seed, jitter
+            )
             for key in METRIC_KEYS:
                 growing[degree][key].append(grow_metrics[key])
                 generic[degree][key].append(mps_metrics[key])
+                grow_cpd[degree][key].append(grow_cpd_metrics[key])
+                cpd[degree][key].append(cpd_metrics[key])
+
+            for label, metrics in (
+                ("Grow MPS", grow_metrics),
+                ("MPS", mps_metrics),
+                ("Grow CPD", grow_cpd_metrics),
+                ("CPD", cpd_metrics),
+                ("Poly Regr", full_metrics_by_degree.get(degree)),
+            ):
+                if metrics is None:
+                    continue
+                run_rows.append(
+                    {
+                        "dataset": dataset_name,
+                        "model": label,
+                        "degree": degree,
+                        "seed": seed,
+                        **{k: metrics[k] for k in METRIC_KEYS},
+                    }
+                )
 
         extra = ""
         if include_full:
@@ -460,7 +620,14 @@ def sweep(
             f"{extra}"
         )
 
-    return growing, generic, (full if include_full else None)
+    return (
+        growing,
+        generic,
+        cpd,
+        grow_cpd,
+        (full if include_full else None),
+        run_rows,
+    )
 
 
 def _mean_std(values):
@@ -475,28 +642,53 @@ def plot_comparison(
     title,
     output_path: Path,
     full=None,
+    cpd=None,
+    grow_cpd=None,
     metric: str = "r2",
 ):
     fig, axes = plt.subplots(1, 2, figsize=(13, 5.0), sharey=True)
     metric_label = "$R^2$" if metric == "r2" else "RMSE"
 
-    series = [
-        ("growing", growing, "Growing polynomial (half Newton sweep)", MODEL_COLORS["growing"]),
-        ("mps", generic, "Generic MPS (one NTN half sweep)", MODEL_COLORS["mps"]),
-    ]
+    series = []
     if full is not None:
         series.append(
+            ("full", full, "Poly Regr", MODEL_COLORS["full"])
+        )
+    if cpd is not None:
+        series.append(
+            ("cpd", cpd, "CPD", MODEL_COLORS["cpd"])
+        )
+    if grow_cpd is not None:
+        series.append(
             (
-                "full",
-                full,
-                "Full polynomial regression (torch lstsq)",
-                MODEL_COLORS["full"],
+                "grow_cpd",
+                grow_cpd,
+                "Grow CPD",
+                MODEL_COLORS["grow_cpd"],
             )
         )
+    series.extend(
+        [
+            ("mps", generic, "MPS", MODEL_COLORS["mps"]),
+            (
+                "growing",
+                growing,
+                "Grow MPS",
+                MODEL_COLORS["growing"],
+            ),
+        ]
+    )
 
     for ax, split, split_title in zip(
         axes, ("train", "test"), (f"Train {metric_label}", f"Test {metric_label}")
     ):
+        offsets = {
+            "full": -0.08,
+            "cpd": -0.04,
+            "grow_cpd": 0.0,
+            "mps": 0.04,
+            "growing": 0.08,
+        }
         for key, data, label, color in series:
             means, stds = [], []
             for degree in degrees:
@@ -506,15 +698,16 @@ def plot_comparison(
             if metric == "rmse":
                 means = np.maximum(np.asarray(means), 1e-16)
                 stds = np.asarray(stds)
+            hollow = key in ("growing", "grow_cpd")
             ax.errorbar(
-                degrees,
+                np.asarray(degrees, dtype=float) + offsets.get(key, 0.0),
                 means,
                 yerr=stds,
                 marker=MARKERS[key],
-                markerfacecolor="none" if key == "growing" else color,
+                markerfacecolor="none" if hollow else color,
                 markeredgecolor=color,
-                markeredgewidth=1.4 if key == "growing" else 0.8,
-                markersize=7 if key == "growing" else 6,
+                markeredgewidth=1.6 if hollow else 0.8,
+                markersize=7,
                 color=color,
                 linewidth=2,
                 capsize=3,
@@ -523,6 +716,7 @@ def plot_comparison(
         ax.set_xlabel("degree")
         ax.set_title(split_title)
         ax.set_xticks(degrees)
+        ax.set_xlim(min(degrees) - 0.25, max(degrees) + 0.25)
         ax.grid(True, alpha=0.3)
         if metric == "rmse":
             ax.set_yscale("log")
@@ -581,6 +775,12 @@ def parse_args():
     parser.add_argument("--identity-nodes", type=int, default=DEFAULT_IDENTITY_NODES)
     parser.add_argument("--bond-dim", type=int, default=DEFAULT_BOND_DIM)
     parser.add_argument(
+        "--cpd-rank",
+        type=int,
+        default=DEFAULT_CPD_RANK,
+        help="CPD rank (separate from the MPS bond dimension).",
+    )
+    parser.add_argument(
         "--random-first",
         action="store_true",
         help="Randomize (and train) the first tensor instead of fixing it to bias-only.",
@@ -625,13 +825,15 @@ def main():
     seeds = [int(v) for v in args.seeds.split(",") if v.strip()]
 
     results = {}
+    all_run_rows = []
     if args.only in ("synthetic", "both"):
-        growing, generic, full = sweep(
+        growing, generic, cpd, grow_cpd, full, rows = sweep(
             "synthetic",
             degrees,
             seeds,
             args.identity_nodes,
             args.bond_dim,
+            args.cpd_rank,
             args.jitter,
             args.samples,
             args.synthetic_vars,
@@ -643,8 +845,11 @@ def main():
         results["synthetic"] = {
             "growing": growing,
             "generic": generic,
+            "cpd": cpd,
+            "grow_cpd": grow_cpd,
             "full": full,
         }
+        all_run_rows.extend(rows)
         for metric, metric_label in (
             ("r2", "$R^2$"),
             ("rmse", "RMSE"),
@@ -658,16 +863,19 @@ def main():
                 f"{metric_label} vs model degree",
                 args.output_dir / f"growing_vs_mps_synthetic_{metric}.pdf",
                 full=full,
+                cpd=cpd,
+                grow_cpd=grow_cpd,
                 metric=metric,
             )
 
     if args.only in ("concrete", "both"):
-        growing, generic, full = sweep(
+        growing, generic, cpd, grow_cpd, full, rows = sweep(
             "concrete",
             degrees,
             seeds,
             args.identity_nodes,
             args.bond_dim,
+            args.cpd_rank,
             args.jitter,
             args.samples,
             args.synthetic_vars,
@@ -679,8 +887,11 @@ def main():
         results["concrete"] = {
             "growing": growing,
             "generic": generic,
+            "cpd": cpd,
+            "grow_cpd": grow_cpd,
             "full": full,
         }
+        all_run_rows.extend(rows)
         for metric, metric_label in (
             ("r2", "$R^2$"),
             ("rmse", "RMSE"),
@@ -692,6 +903,8 @@ def main():
                 f"Concrete: {metric_label} vs degree (train vs test)",
                 args.output_dir / f"growing_vs_mps_concrete_{metric}.pdf",
                 full=full,
+                cpd=cpd,
+                grow_cpd=grow_cpd,
                 metric=metric,
             )
 
@@ -700,6 +913,23 @@ def main():
     with open(summary_path, "w") as f:
         json.dump(results, f, indent=2)
     print(f"Saved: {summary_path}")
+
+    runs_path = args.output_dir / "growing_vs_mps_runs.csv"
+    fieldnames = [
+        "dataset",
+        "model",
+        "degree",
+        "seed",
+        "r2_train",
+        "r2_test",
+        "rmse_train",
+        "rmse_test",
+    ]
+    with open(runs_path, "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(all_run_rows)
+    print(f"Saved: {runs_path}")
 
 
 if __name__ == "__main__":

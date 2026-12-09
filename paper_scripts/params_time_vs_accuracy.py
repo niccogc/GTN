@@ -1123,9 +1123,9 @@ def make_time_vs_params_figure(
     save_png: bool = False,
 ) -> None:
     """Time vs trainable parameters; colour darkness encodes test quality."""
-    nrows = len(tasks)
+    ncols = len(tasks)
     fig, axes = plt.subplots(
-        nrows, 1, figsize=(8.6, 5.3 * nrows), squeeze=False
+        1, ncols, figsize=(7.0 * ncols, 5.8), squeeze=False
     )
     quality_values = [rec["quality_mean"] for rec in agg.values()]
     q_min = max(0.0, min(quality_values) - 0.02)
@@ -1135,8 +1135,8 @@ def make_time_vs_params_figure(
     norm = Normalize(vmin=q_min, vmax=q_max)
     cmap = plt.get_cmap("Blues")
 
-    for row, task in enumerate(tasks):
-        ax = axes[row][0]
+    for col, task in enumerate(tasks):
+        ax = axes[0][col]
         for model_display in models:
             marker = MODEL_MARKERS.get(model_display, "o")
             for trainer_key in trainers:
@@ -1168,9 +1168,9 @@ def make_time_vs_params_figure(
 
     sm = ScalarMappable(norm=norm, cmap=cmap)
     sm.set_array([])
-    fig.subplots_adjust(right=0.82, bottom=0.09, top=0.93, hspace=0.32)
-    cax = fig.add_axes([0.845, 0.12, 0.025, 0.72])
-    cbar = fig.colorbar(sm, cax=cax)
+    fig.subplots_adjust(left=0.07, right=0.98, top=0.82, bottom=0.30, wspace=0.25)
+    cax = fig.add_axes([0.25, 0.075, 0.5, 0.02])
+    cbar = fig.colorbar(sm, cax=cax, orientation="horizontal")
     cbar.set_label("Test quality (darker = better)")
 
     model_handles = [
@@ -1210,10 +1210,10 @@ def make_time_vs_params_figure(
     ]
     fig.legend(
         handles=model_handles + trainer_handles,
-        loc="lower center",
+        loc="upper center",
         ncol=len(model_handles) + len(trainer_handles),
         fontsize=8,
-        bbox_to_anchor=(0.41, 0.0),
+        bbox_to_anchor=(0.5, 0.925),
         frameon=False,
     )
     fig.suptitle(
