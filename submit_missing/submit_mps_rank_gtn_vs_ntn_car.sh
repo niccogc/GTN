@@ -1,22 +1,22 @@
 #!/bin/bash
 #BSUB -q gpuv100
-#BSUB -J "mps_rank_bank[1-2]%2"
+#BSUB -J "mps_rank_car_evaluation[1-2]%2"
 #BSUB -W 12:00
 #BSUB -n 4
 #BSUB -R "rusage[mem=4GB]"
 #BSUB -R "span[hosts=1]"
-#BSUB -o logs/%J_%I_mps_rank_bank.out
-#BSUB -e logs/%J_%I_mps_rank_bank.err
+#BSUB -o logs/%J_%I_mps_rank_car_evaluation.out
+#BSUB -e logs/%J_%I_mps_rank_car_evaluation.err
 #BSUB -gpu "num=1:mode=exclusive_process"
 
 # =============================================================================
-# MPS (MPO2) rank sweep on GPU: NTN vs GTN on Bank Marketing
+# MPS (MPO2) rank sweep on GPU: NTN vs GTN on car_evaluation Marketing
 # =============================================================================
 #
 # Same grid as the Abalone submission, but with the classification dataset
-# ``bank`` (UCI Bank Marketing):
+# ``car_evaluation`` (UCI car_evaluation Marketing):
 #   model    : MPS (Hydra model=mpo2)
-#   dataset  : bank (classification)
+#   dataset  : car_evaluation (classification)
 #   L        : 3
 #   ranks    : 2, 4, 6, ..., 48 (step 2)
 #   trainers : ntn (N) and gtn (G)
@@ -27,21 +27,21 @@
 #   task 2 = GTN, all 12 ranks x 3 seeds = 36 sequential runs
 #
 # Timings are written under ``param_time_plots_runs_gpu`` (dataset subfolder
-# ``bank``), so they do not mix with the CPU results in
+# ``car_evaluation``), so they do not mix with the CPU results in
 # ``param_time_plots_runs``.
 #
 # Submit:
-#   bsub < submit_missing/submit_mps_rank_gtn_vs_ntn_bank.sh
+#   bsub < submit_missing/submit_mps_rank_gtn_vs_ntn_car_evaluation.sh
 #
 # Override at submit time, e.g.:
-#   SEEDS=42 RANKS=10,12 bsub < submit_missing/submit_mps_rank_gtn_vs_ntn_bank.sh
+#   SEEDS=42 RANKS=10,12 bsub < submit_missing/submit_mps_rank_gtn_vs_ntn_car_evaluation.sh
 # Re-run already-finished configurations:
-#   FORCE=1 bsub < submit_missing/submit_mps_rank_gtn_vs_ntn_bank.sh
+#   FORCE=1 bsub < submit_missing/submit_mps_rank_gtn_vs_ntn_car_evaluation.sh
 #
 # After the array has finished, build the figures on the login node with:
 #   source .venv/bin/activate
 #   python paper_scripts/mps_rank_gtn_vs_ntn.py            # both side by side
-#   python paper_scripts/mps_rank_gtn_vs_ntn.py --dataset bank   # bank only
+#   python paper_scripts/mps_rank_gtn_vs_ntn.py --dataset car_evaluation   # car_evaluation only
 # =============================================================================
 
 set -euo pipefail
@@ -72,7 +72,7 @@ fi
 
 TRAINER=${TRAINERS[$IDV]}
 
-DATASET="${DATASET:-bank}"
+DATASET="${DATASET:-car_evaluation}"
 SEEDS="${SEEDS:-42,10090,32874}"
 RANKS="${RANKS:-2,4,6,8,10,12,14,16,18,20,22,24,26,28,30,32,34,36,38,40,42,44,46,48}"
 OUTPUT_ROOT="${OUTPUT_ROOT:-$HOME/GTN/param_time_plots_runs_gpu}"
