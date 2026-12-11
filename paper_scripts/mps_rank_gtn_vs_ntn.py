@@ -55,8 +55,8 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 OUTPUT_ROOT = PROJECT_ROOT / "param_time_plots_runs_gpu"
 IMAGES_DIR = Path(__file__).resolve().parent / "images"
 
-DATASET = "abalone"
-TASK = "regression"
+DATASETS = ["abalone", "bank"]
+DATASET_TASKS = {"abalone": "regression", "bank": "classification"}
 MODEL_CFG = "mpo2"
 MODEL_LABEL = "MPS (MPO2)"
 
@@ -240,15 +240,50 @@ def _load_seed(job: Job) -> dict | None:
     total_time = data.get("total_time")
     if quality is None or n_params is None or total_time is None:
         return None
+
+    # Time to convergence = wall time at the epoch that achieved the best
+    # validation quality. ``total_time`` is the full run up to early stopping
+    # / the epoch cap, which can include many unneeded epochs.
+    metrics = data.get("metrics_log") or []
+    best_epoch = data.get("best_epoch")
+    time_to_best = None
+    if best_epoch is not None and int(best_epoch) >= 0:
+        for entry in metrics:
+            if (
+                entry.get("epoch") == best_epoch
+                and entry.get("wall_time") is not None
+            ):
+                time_to_best = float(entry["wall_time"])
+                break
+    if time_to_best is None:
+        candidates = [
+            m for m in metrics
+            if m.get("wall_time") is not None
+            and m.get("val_quality") is not None
+        ]
+        if candidates:
+            time_to_best = float(
+                max(candidates, key=lambda m: m["val_quality"])["wall_time"]
+            )
+    if time_to_best is None:
+        time_to_best = float(total_time)
+
     return {
         "quality": float(quality),
         "n_parameters": int(n_params),
-        "time": float(total_time),
+        "time_to_best": float(time_to_best),
+        "total_time": float(total_time),
+        "best_epoch": int(best_epoch) if best_epoch is not None else -1,
+        "epochs_run": len(metrics),
     }
 
 
 def load_aggregate(
-    dataset: str, trainers: list[str], ranks: list[int], seeds: list[int]
+    dataset: str,
+    trainers: list[str],
+    ranks: list[int],
+    seeds: list[int],
+    time_metric: str = "best",
 ) -> dict[tuple[str, int], dict]:
     buckets: dict[tuple[str, int], list[dict]] = {}
     for trainer in trainers:
@@ -269,12 +304,23 @@ def load_aggregate(
 
     agg: dict[tuple[str, int], dict] = {}
     for key, values in buckets.items():
-        times = [v["time"] for v in values]
+        total_times = [v["total_time"] for v in values]
+        best_times = [v["time_to_best"] for v in values]
+        times = best_times if time_metric == "best" else total_times
         qualities = [v["quality"] for v in values]
         n_params = [v["n_parameters"] for v in values]
         agg[key] = {
             "time_mean": float(np.mean(times)),
             "time_std": float(np.std(times, ddof=1)) if len(times) > 1 else 0.0,
+            "time_to_best_mean": float(np.mean(best_times)),
+            "time_to_best_std": (
+                float(np.std(best_times, ddof=1)) if len(best_times) > 1 else 0.0
+            ),
+            "total_time_mean": float(np.mean(total_times)),
+            "total_time_std": (
+                float(np.std(total_times, ddof=1))
+                if len(total_times) > 1 else 0.0
+            ),
             "quality_mean": float(np.mean(qualities)),
             "n_parameters": int(statistics.median(n_params)),
             "n_seeds": len(values),
@@ -286,9 +332,12 @@ def write_csv(agg: dict[tuple[str, int], dict], ranks: list[int], path: Path) ->
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w") as f:
         f.write(
-            "rank,n_parameters,ntn_time_mean,ntn_time_std,"
-            "gtn_time_mean,gtn_time_std,ntn_quality,gtn_quality,"
-            "faster,ntn_n_seeds,gtn_n_seeds\n"
+            "rank,n_parameters,"
+            "ntn_time_to_best_mean,ntn_time_to_best_std,"
+            "gtn_time_to_best_mean,gtn_time_to_best_std,"
+            "ntn_total_time_mean,ntn_total_time_std,"
+            "gtn_total_time_mean,gtn_total_time_std,"
+            "ntn_quality,gtn_quality,faster,ntn_n_seeds,gtn_n_seeds\n"
         )
         for rank in ranks:
             n = agg.get(("ntn", rank))
@@ -298,8 +347,10 @@ def write_csv(agg: dict[tuple[str, int], dict], ranks: list[int], path: Path) ->
             faster = "N" if n["time_mean"] < g["time_mean"] else "G"
             f.write(
                 f"{rank},{n['n_parameters']},"
-                f"{n['time_mean']:.8g},{n['time_std']:.8g},"
-                f"{g['time_mean']:.8g},{g['time_std']:.8g},"
+                f"{n['time_to_best_mean']:.8g},{n['time_to_best_std']:.8g},"
+                f"{g['time_to_best_mean']:.8g},{g['time_to_best_std']:.8g},"
+                f"{n['total_time_mean']:.8g},{n['total_time_std']:.8g},"
+                f"{g['total_time_mean']:.8g},{g['total_time_std']:.8g},"
                 f"{n['quality_mean']:.8g},{g['quality_mean']:.8g},"
                 f"{faster},{n['n_seeds']},{g['n_seeds']}\n"
             )
@@ -311,6 +362,7 @@ def render(
     ranks: list[int],
     dataset: str,
     output_path: Path,
+    time_metric: str = "best",
 ) -> None:
     fig, ax = plt.subplots(figsize=(8.6, 5.8))
 
@@ -388,11 +440,16 @@ def render(
 
     ax.set_xscale("log")
     ax.set_yscale("log")
-    ax.set_xlabel("Training time (s)")
+    if time_metric == "best":
+        ax.set_xlabel("Training time to best validation quality (s)")
+        time_note = "time to best validation quality"
+    else:
+        ax.set_xlabel("Total training time (s)")
+        time_note = "total training time up to early stopping"
     ax.set_ylabel("Trainable parameters")
     ax.set_title(
         f"{MODEL_LABEL}, {dataset}, L={L_VALUE}: "
-        "training time vs trainable parameters"
+        f"{time_note} vs trainable parameters"
     )
     ax.grid(True, which="both", alpha=0.25)
 
@@ -467,6 +524,15 @@ def parse_args() -> argparse.Namespace:
         help=f"Dataset name (default: {DATASET}).",
     )
     parser.add_argument(
+        "--time-metric",
+        choices=["best", "total"],
+        default="best",
+        help=(
+            "best: wall time at the best-validation epoch (time to "
+            "convergence); total: full run up to early stopping."
+        ),
+    )
+    parser.add_argument(
         "--output-root",
         type=Path,
         default=OUTPUT_ROOT,
@@ -519,14 +585,19 @@ def main() -> None:
     if args.no_plot:
         return
 
-    agg = load_aggregate(args.dataset, trainers, ranks, seeds)
+    agg = load_aggregate(
+        args.dataset, trainers, ranks, seeds, time_metric=args.time_metric
+    )
     if not agg:
         print("No complete results found. Re-run with --run.")
         return
 
-    output_path = IMAGES_DIR / f"{OUTPUT_STEM}.pdf"
-    write_csv(agg, ranks, IMAGES_DIR / f"{OUTPUT_STEM}.csv")
-    render(agg, ranks, args.dataset, output_path)
+    output_stem = f"{OUTPUT_STEM}_{args.dataset}"
+    output_path = IMAGES_DIR / f"{output_stem}.pdf"
+    write_csv(agg, ranks, IMAGES_DIR / f"{output_stem}.csv")
+    render(
+        agg, ranks, args.dataset, output_path, time_metric=args.time_metric
+    )
 
 
 if __name__ == "__main__":
