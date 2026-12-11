@@ -82,6 +82,7 @@ echo "Task ${LSB_JOBINDEX}/${NUM_EXPERIMENTS}: trainer=${TRAINER} ranks=${RANKS}
 
 python paper_scripts/mps_rank_gtn_vs_ntn.py \
     --run --no-plot --jobs 1 \
+    --dataset abalone \
     --trainers "$TRAINER" \
     --ranks "$RANKS" \
     --seeds "$SEEDS" \

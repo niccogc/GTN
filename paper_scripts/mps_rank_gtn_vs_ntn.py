@@ -357,15 +357,13 @@ def write_csv(agg: dict[tuple[str, int], dict], ranks: list[int], path: Path) ->
     print(f"Saved: {path}")
 
 
-def render(
+def _draw_panel(
+    ax,
     agg: dict[tuple[str, int], dict],
     ranks: list[int],
     dataset: str,
-    output_path: Path,
-    time_metric: str = "best",
-) -> None:
-    fig, ax = plt.subplots(figsize=(8.6, 5.8))
-
+    time_metric: str,
+) -> int:
     plotted = 0
     for rank in ranks:
         n = agg.get(("ntn", rank))
@@ -440,20 +438,39 @@ def render(
 
     ax.set_xscale("log")
     ax.set_yscale("log")
-    if time_metric == "best":
-        ax.set_xlabel("Training time to best validation quality (s)")
-        time_note = "time to best validation quality"
-    else:
-        ax.set_xlabel("Total training time (s)")
-        time_note = "total training time up to early stopping"
+    if plotted:
+        # Headroom for the rank labels above the top segment.
+        lo, hi = ax.get_ylim()
+        ax.set_ylim(lo, hi * 1.30)
+    ax.set_xlabel(
+        "Time to best validation quality (s)"
+        if time_metric == "best"
+        else "Total training time (s)"
+    )
     ax.set_ylabel("Trainable parameters")
+    task = DATASET_TASKS.get(dataset)
     ax.set_title(
-        f"{MODEL_LABEL}, {dataset}, L={L_VALUE}: "
-        f"{time_note} vs trainable parameters"
+        f"{dataset}" + (f" ({task})" if task else ""),
+        fontsize=11,
     )
     ax.grid(True, which="both", alpha=0.25)
 
-    handles = [
+    if plotted == 0:
+        ax.text(
+            0.5,
+            0.5,
+            "No complete results",
+            transform=ax.transAxes,
+            ha="center",
+            va="center",
+            fontsize=12,
+            color="0.4",
+        )
+    return plotted
+
+
+def _legend_handles() -> list[Line2D]:
+    return [
         Line2D(
             [0], [0], marker="o", color=N_COLOR, markerfacecolor=N_COLOR,
             linestyle="none", markersize=8, label="N (Newton / NTN)",
@@ -472,15 +489,42 @@ def render(
             label="G faster",
         ),
     ]
-    ax.legend(handles=handles, loc="upper left", fontsize=9, frameon=False)
 
-    if plotted == 0:
-        ax.text(
-            0.5, 0.5, "No complete results", transform=ax.transAxes,
-            ha="center", va="center", fontsize=12, color="0.4",
-        )
 
-    fig.tight_layout()
+def render(
+    datasets_aggs: list[tuple[str, dict[tuple[str, int], dict]]],
+    ranks: list[int],
+    output_path: Path,
+    time_metric: str = "best",
+) -> None:
+    ncols = len(datasets_aggs)
+    fig, axes = plt.subplots(
+        1, ncols, figsize=(7.6 * ncols, 5.7), squeeze=False
+    )
+    for ax, (dataset, agg) in zip(axes[0], datasets_aggs):
+        _draw_panel(ax, agg, ranks, dataset, time_metric)
+
+    time_note = (
+        "time to best validation quality"
+        if time_metric == "best"
+        else "total training time up to early stopping"
+    )
+    fig.suptitle(
+        f"{MODEL_LABEL}, L={L_VALUE}: {time_note} vs trainable parameters",
+        fontsize=12,
+        y=0.99,
+    )
+    handles = _legend_handles()
+    fig.legend(
+        handles=handles,
+        loc="upper center",
+        ncol=len(handles),
+        fontsize=9,
+        bbox_to_anchor=(0.5, 0.945),
+        frameon=False,
+    )
+    fig.tight_layout(rect=(0, 0, 1, 0.90))
+
     output_path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(output_path, bbox_inches="tight")
     fig.savefig(output_path.with_suffix(".png"), dpi=150, bbox_inches="tight")
@@ -520,8 +564,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--dataset",
         type=str,
-        default=DATASET,
-        help=f"Dataset name (default: {DATASET}).",
+        default=",".join(DATASETS),
+        help=(
+            "Comma-separated dataset names for running. For plotting, all "
+            f"datasets with results are drawn side by side (default: "
+            f"{','.join(DATASETS)})."
+        ),
     )
     parser.add_argument(
         "--time-metric",
@@ -561,22 +609,27 @@ def main() -> None:
     ranks = _parse_int_list(args.ranks)
     seeds = _parse_int_list(args.seeds)
 
+    datasets = _parse_list(args.dataset)
+    if not datasets:
+        raise SystemExit("No datasets requested.")
+
     jobs = [
         Job(
             trainer=trainer,
-            dataset=args.dataset,
+            dataset=dataset,
             model_cfg=MODEL_CFG,
             L=L_VALUE,
             R=rank,
             seed=seed,
         )
+        for dataset in datasets
         for trainer in trainers
         for rank in ranks
         for seed in seeds
     ]
     print(
-        f"Plan: {len(jobs)} runs = {len(trainers)} trainers x "
-        f"{len(ranks)} ranks x {len(seeds)} seeds"
+        f"Plan: {len(jobs)} runs = {len(datasets)} datasets x "
+        f"{len(trainers)} trainers x {len(ranks)} ranks x {len(seeds)} seeds"
     )
 
     if args.run:
@@ -585,19 +638,39 @@ def main() -> None:
     if args.no_plot:
         return
 
-    agg = load_aggregate(
-        args.dataset, trainers, ranks, seeds, time_metric=args.time_metric
-    )
-    if not agg:
+    dataset_aggs: list[tuple[str, dict[tuple[str, int], dict]]] = []
+    for dataset in datasets:
+        agg = load_aggregate(
+            dataset, trainers, ranks, seeds, time_metric=args.time_metric
+        )
+        if not agg:
+            print(f"No complete results for {dataset}.")
+            continue
+        dataset_aggs.append((dataset, agg))
+        write_csv(
+            agg, ranks, IMAGES_DIR / f"{OUTPUT_STEM}_{dataset}.csv"
+        )
+
+    if not dataset_aggs:
         print("No complete results found. Re-run with --run.")
         return
 
-    output_stem = f"{OUTPUT_STEM}_{args.dataset}"
-    output_path = IMAGES_DIR / f"{output_stem}.pdf"
-    write_csv(agg, ranks, IMAGES_DIR / f"{output_stem}.csv")
-    render(
-        agg, ranks, args.dataset, output_path, time_metric=args.time_metric
-    )
+    for dataset, agg in dataset_aggs:
+        render(
+            [(dataset, agg)],
+            ranks,
+            IMAGES_DIR / f"{OUTPUT_STEM}_{dataset}.pdf",
+            time_metric=args.time_metric,
+        )
+
+    if len(dataset_aggs) > 1:
+        suffix = "_".join(dataset for dataset, _ in dataset_aggs)
+        render(
+            dataset_aggs,
+            ranks,
+            IMAGES_DIR / f"{OUTPUT_STEM}_{suffix}.pdf",
+            time_metric=args.time_metric,
+        )
 
 
 if __name__ == "__main__":

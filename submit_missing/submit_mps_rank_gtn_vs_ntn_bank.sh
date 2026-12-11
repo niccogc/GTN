@@ -38,9 +38,10 @@
 # Re-run already-finished configurations:
 #   FORCE=1 bsub < submit_missing/submit_mps_rank_gtn_vs_ntn_bank.sh
 #
-# After the array has finished, build the figure on the login node with:
+# After the array has finished, build the figures on the login node with:
 #   source .venv/bin/activate
-#   python paper_scripts/mps_rank_gtn_vs_ntn.py --dataset bank
+#   python paper_scripts/mps_rank_gtn_vs_ntn.py            # both side by side
+#   python paper_scripts/mps_rank_gtn_vs_ntn.py --dataset bank   # bank only
 # =============================================================================
 
 set -euo pipefail
