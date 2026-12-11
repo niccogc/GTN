@@ -1,5 +1,5 @@
 #!/bin/bash
-#BSUB -q gpua100
+#BSUB -q gpuv100
 #BSUB -J "mps_rank[1-2]%2"
 #BSUB -W 12:00
 #BSUB -n 4
