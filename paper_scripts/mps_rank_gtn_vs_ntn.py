@@ -53,7 +53,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 # Dedicated GPU sweep root so these timings are not mixed with the older
 # CPU runs under ``param_time_plots_runs``.
 OUTPUT_ROOT = PROJECT_ROOT / "param_time_plots_runs_gpu"
-IMAGES_DIR = Path(__file__).resolve().parent / "images"
+IMAGES_DIR = Path(__file__).resolve().parent / "images" / "mps_rank"
 
 DATASETS = ["abalone", "bank"]
 DATASET_TASKS = {"abalone": "regression", "bank": "classification"}
@@ -61,7 +61,7 @@ MODEL_CFG = "mpo2"
 MODEL_LABEL = "MPS (MPO2)"
 
 L_VALUE = 3
-RANKS = [2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24]
+RANKS = list(range(2, 50, 2))
 SEEDS = [42, 10090, 32874]
 
 # trainer key used for the plot -> Hydra trainer config name
@@ -337,14 +337,20 @@ def write_csv(agg: dict[tuple[str, int], dict], ranks: list[int], path: Path) ->
             "gtn_time_to_best_mean,gtn_time_to_best_std,"
             "ntn_total_time_mean,ntn_total_time_std,"
             "gtn_total_time_mean,gtn_total_time_std,"
-            "ntn_quality,gtn_quality,faster,ntn_n_seeds,gtn_n_seeds\n"
+            "ntn_quality,gtn_quality,"
+            "faster_to_best,faster_total,ntn_n_seeds,gtn_n_seeds\n"
         )
         for rank in ranks:
             n = agg.get(("ntn", rank))
             g = agg.get(("gtn", rank))
             if n is None or g is None:
                 continue
-            faster = "N" if n["time_mean"] < g["time_mean"] else "G"
+            faster_to_best = (
+                "N" if n["time_to_best_mean"] < g["time_to_best_mean"] else "G"
+            )
+            faster_total = (
+                "N" if n["total_time_mean"] < g["total_time_mean"] else "G"
+            )
             f.write(
                 f"{rank},{n['n_parameters']},"
                 f"{n['time_to_best_mean']:.8g},{n['time_to_best_std']:.8g},"
@@ -352,7 +358,8 @@ def write_csv(agg: dict[tuple[str, int], dict], ranks: list[int], path: Path) ->
                 f"{n['total_time_mean']:.8g},{n['total_time_std']:.8g},"
                 f"{g['total_time_mean']:.8g},{g['total_time_std']:.8g},"
                 f"{n['quality_mean']:.8g},{g['quality_mean']:.8g},"
-                f"{faster},{n['n_seeds']},{g['n_seeds']}\n"
+                f"{faster_to_best},{faster_total},"
+                f"{n['n_seeds']},{g['n_seeds']}\n"
             )
     print(f"Saved: {path}")
 
@@ -370,17 +377,6 @@ def _draw_panel(
         g = agg.get(("gtn", rank))
         if n is None and g is None:
             continue
-
-        ys = []
-        xs = []
-        if n is not None:
-            n_x, n_y = n["time_mean"], n["n_parameters"]
-            xs.append(n_x)
-            ys.append(n_y)
-        if g is not None:
-            g_x, g_y = g["time_mean"], g["n_parameters"]
-            xs.append(g_x)
-            ys.append(g_y)
 
         if n is not None and g is not None:
             line_color = (
@@ -420,28 +416,12 @@ def _draw_panel(
                 zorder=3,
             )
 
-        # Place the rank label above the middle of the segment (geometric
-        # midpoint on the log x-axis) so it stays clear of the axes.
-        label_x = float(np.sqrt(xs[0] * xs[1])) if len(xs) > 1 else xs[0]
-        label_y = float(np.mean(ys))
-        ax.annotate(
-            f"R={rank}",
-            xy=(label_x, label_y),
-            xytext=(0, 8),
-            textcoords="offset points",
-            ha="center",
-            va="bottom",
-            fontsize=7.5,
-            color="0.35",
-        )
+        # Rank labels are intentionally omitted: they overflowed the axes at
+        # the top ranks. The rank is still recoverable from the CSV.
         plotted += 1
 
     ax.set_xscale("log")
     ax.set_yscale("log")
-    if plotted:
-        # Headroom for the rank labels above the top segment.
-        lo, hi = ax.get_ylim()
-        ax.set_ylim(lo, hi * 1.30)
     ax.set_xlabel(
         "Time to best validation quality (s)"
         if time_metric == "best"
@@ -573,11 +553,11 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--time-metric",
-        choices=["best", "total"],
-        default="best",
+        choices=["best", "total", "both"],
+        default="both",
         help=(
-            "best: wall time at the best-validation epoch (time to "
-            "convergence); total: full run up to early stopping."
+            "best: wall time at the best-validation epoch; total: full run "
+            "up to early stopping; both: draw both figures (default)."
         ),
     )
     parser.add_argument(
@@ -638,39 +618,51 @@ def main() -> None:
     if args.no_plot:
         return
 
-    dataset_aggs: list[tuple[str, dict[tuple[str, int], dict]]] = []
-    for dataset in datasets:
-        agg = load_aggregate(
-            dataset, trainers, ranks, seeds, time_metric=args.time_metric
-        )
-        if not agg:
-            print(f"No complete results for {dataset}.")
-            continue
-        dataset_aggs.append((dataset, agg))
-        write_csv(
-            agg, ranks, IMAGES_DIR / f"{OUTPUT_STEM}_{dataset}.csv"
-        )
+    metrics = (
+        ["best", "total"] if args.time_metric == "both" else [args.time_metric]
+    )
+    metric_suffix = {"best": "time_to_best", "total": "total_time"}
 
-    if not dataset_aggs:
+    aggs_by_metric: dict[
+        str, list[tuple[str, dict[tuple[str, int], dict]]]
+    ] = {}
+    for metric in metrics:
+        for dataset in datasets:
+            agg = load_aggregate(
+                dataset, trainers, ranks, seeds, time_metric=metric
+            )
+            if not agg:
+                if metric == metrics[0]:
+                    print(f"No complete results for {dataset}.")
+                continue
+            aggs_by_metric.setdefault(metric, []).append((dataset, agg))
+            if metric == metrics[0]:
+                write_csv(
+                    agg, ranks, IMAGES_DIR / f"{OUTPUT_STEM}_{dataset}.csv"
+                )
+
+    if not aggs_by_metric:
         print("No complete results found. Re-run with --run.")
         return
 
-    for dataset, agg in dataset_aggs:
-        render(
-            [(dataset, agg)],
-            ranks,
-            IMAGES_DIR / f"{OUTPUT_STEM}_{dataset}.pdf",
-            time_metric=args.time_metric,
-        )
+    for metric, dataset_aggs in aggs_by_metric.items():
+        suffix = metric_suffix[metric]
+        for dataset, agg in dataset_aggs:
+            render(
+                [(dataset, agg)],
+                ranks,
+                IMAGES_DIR / f"{OUTPUT_STEM}_{dataset}_{suffix}.pdf",
+                time_metric=metric,
+            )
 
-    if len(dataset_aggs) > 1:
-        suffix = "_".join(dataset for dataset, _ in dataset_aggs)
-        render(
-            dataset_aggs,
-            ranks,
-            IMAGES_DIR / f"{OUTPUT_STEM}_{suffix}.pdf",
-            time_metric=args.time_metric,
-        )
+        if len(dataset_aggs) > 1:
+            names = "_".join(dataset for dataset, _ in dataset_aggs)
+            render(
+                dataset_aggs,
+                ranks,
+                IMAGES_DIR / f"{OUTPUT_STEM}_{names}_{suffix}.pdf",
+                time_metric=metric,
+            )
 
 
 if __name__ == "__main__":

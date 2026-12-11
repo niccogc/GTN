@@ -17,7 +17,7 @@
 #   model    : MPS (Hydra model=mpo2)
 #   dataset  : abalone (regression)
 #   L        : 3
-#   ranks    : 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24
+#   ranks    : 2, 4, 6, ..., 48 (step 2)
 #   trainers : ntn (N) and gtn (G)
 #   seeds    : 42, 10090, 32874
 #
@@ -70,7 +70,7 @@ fi
 TRAINER=${TRAINERS[$IDV]}
 
 SEEDS="${SEEDS:-42,10090,32874}"
-RANKS="${RANKS:-2,4,6,8,10,12,14,16,18,20,22,24}"
+RANKS="${RANKS:-2,4,6,8,10,12,14,16,18,20,22,24,26,28,30,32,34,36,38,40,42,44,46,48}"
 OUTPUT_ROOT="${OUTPUT_ROOT:-$HOME/GTN/param_time_plots_runs_gpu}"
 
 export OMP_NUM_THREADS="${OMP_NUM_THREADS:-4}"
