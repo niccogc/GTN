@@ -55,8 +55,8 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 OUTPUT_ROOT = PROJECT_ROOT / "param_time_plots_runs_gpu"
 IMAGES_DIR = Path(__file__).resolve().parent / "images" / "mps_rank"
 
-DATASETS = ["abalone", "bank"]
-DATASET_TASKS = {"abalone": "regression", "bank": "classification"}
+DATASETS = ["abalone", "car_evaluation"]
+DATASET_TASKS = {"abalone": "regression", "car_evaluation": "classification"}
 MODEL_CFG = "mpo2"
 MODEL_LABEL = "MPS (MPO2)"
 
