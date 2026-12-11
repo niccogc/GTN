@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Zip param_time_plots_runs_gpu on the cluster, download the zip, merge it
-# into the local checkout, and keep the zip for easy transfer.
+# into the local checkout, and keep the local zip for easy transfer.
 #
 # Usage:
 #   ./sync-param-time-plots-runs-gpu.sh
@@ -8,8 +8,8 @@
 #   REMOTE_DIR=~/GTN ./sync-param-time-plots-runs-gpu.sh
 #
 # The zip is created on the cluster so only one compressed file is transferred.
-# The merged local directory keeps existing runs; same-path files are replaced
-# by the remote version.
+# The remote zip is removed after download. The merged local directory keeps
+# existing runs; same-path files are replaced by the remote version.
 
 set -euo pipefail
 
@@ -23,7 +23,14 @@ ARCHIVE="$SCRIPT_DIR/${REL_TARGET}.zip"
 REMOTE_ARCHIVE="${REMOTE_DIR}/${REL_TARGET}.zip"
 
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
+REMOTE_ZIP_CREATED=0
+cleanup() {
+    rm -rf "$TMP"
+    if [[ "$REMOTE_ZIP_CREATED" == "1" ]]; then
+        ssh "$HOST" "rm -f ${REMOTE_DIR}/${REL_TARGET}.zip" 2>/dev/null || true
+    fi
+}
+trap cleanup EXIT
 
 echo "Zipping ${HOST}:${REMOTE_DIR}/${REL_TARGET}..."
 ssh "$HOST" "
@@ -34,6 +41,7 @@ ssh "$HOST" "
     zip -r -q ${REL_TARGET}.zip ${REL_TARGET}
     ls -lh ${REL_TARGET}.zip
 "
+REMOTE_ZIP_CREATED=1
 
 echo "Downloading ${HOST}:${REMOTE_ARCHIVE}..."
 scp -o BatchMode=yes "${HOST}:${REMOTE_ARCHIVE}" "$ARCHIVE"

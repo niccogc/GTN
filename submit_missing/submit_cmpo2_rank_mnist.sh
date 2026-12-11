@@ -35,7 +35,7 @@
 #
 # Override at submit time, e.g.:
 #   SEEDS=42 RANKS=2,6 bsub < submit_missing/submit_cmpo2_rank_mnist.sh
-#   DATA_DIR=$HOME/data bsub < submit_missing/submit_cmpo2_rank_mnist.sh
+#   DATA_DIR=/path/to/mnist_data bsub < submit_missing/submit_cmpo2_rank_mnist.sh
 # Re-run already-finished configurations:
 #   FORCE=1 bsub < submit_missing/submit_cmpo2_rank_mnist.sh
 #
@@ -74,8 +74,10 @@ TRAINER=${TRAINERS[$IDV]}
 
 SEEDS="${SEEDS:-42,10090,32874}"
 RANKS="${RANKS:-2,6,10,14,18}"
-DATA_DIR="${DATA_DIR:-/scratch/nicci/data}"
+DATA_DIR="${DATA_DIR:-$HOME/data}"
 OUTPUT_ROOT="${OUTPUT_ROOT:-$HOME/GTN/param_time_plots_runs_gpu}"
+
+mkdir -p "$DATA_DIR"
 
 export OMP_NUM_THREADS="${OMP_NUM_THREADS:-10}"
 export MKL_NUM_THREADS="$OMP_NUM_THREADS"
