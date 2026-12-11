@@ -233,7 +233,12 @@ def _load_seed(job: Job) -> dict | None:
             data = json.load(f)
     except (json.JSONDecodeError, OSError):
         return None
-    if not data.get("success"):
+    success = bool(data.get("success"))
+    singular = bool(data.get("singular"))
+    # NTN can hit a singular matrix after it has already found a good model.
+    # In that case run.py still records the best epoch and its test quality,
+    # so the run remains usable for time-to-convergence.
+    if not success and not singular:
         return None
     quality = data.get("test_quality")
     n_params = data.get("n_parameters")
@@ -275,6 +280,8 @@ def _load_seed(job: Job) -> dict | None:
         "total_time": float(total_time),
         "best_epoch": int(best_epoch) if best_epoch is not None else -1,
         "epochs_run": len(metrics),
+        "completed": success,
+        "singular": singular,
     }
 
 
@@ -304,11 +311,21 @@ def load_aggregate(
 
     agg: dict[tuple[str, int], dict] = {}
     for key, values in buckets.items():
-        total_times = [v["total_time"] for v in values]
-        best_times = [v["time_to_best"] for v in values]
-        times = best_times if time_metric == "best" else total_times
-        qualities = [v["quality"] for v in values]
-        n_params = [v["n_parameters"] for v in values]
+        best_records = values
+        completed_records = [v for v in values if v["completed"]]
+        records = best_records if time_metric == "best" else completed_records
+        if not records:
+            continue
+
+        best_times = [v["time_to_best"] for v in best_records]
+        total_times = [v["total_time"] for v in completed_records]
+        times = (
+            [v["time_to_best"] for v in records]
+            if time_metric == "best"
+            else [v["total_time"] for v in records]
+        )
+        qualities = [v["quality"] for v in records]
+        n_params = [v["n_parameters"] for v in records]
         agg[key] = {
             "time_mean": float(np.mean(times)),
             "time_std": float(np.std(times, ddof=1)) if len(times) > 1 else 0.0,
@@ -316,14 +333,17 @@ def load_aggregate(
             "time_to_best_std": (
                 float(np.std(best_times, ddof=1)) if len(best_times) > 1 else 0.0
             ),
-            "total_time_mean": float(np.mean(total_times)),
+            "total_time_mean": (
+                float(np.mean(total_times)) if total_times else float("nan")
+            ),
             "total_time_std": (
                 float(np.std(total_times, ddof=1))
                 if len(total_times) > 1 else 0.0
             ),
             "quality_mean": float(np.mean(qualities)),
             "n_parameters": int(statistics.median(n_params)),
-            "n_seeds": len(values),
+            "n_seeds": len(records),
+            "n_singular": sum(1 for v in records if v["singular"]),
         }
     return agg
 
@@ -338,7 +358,9 @@ def write_csv(agg: dict[tuple[str, int], dict], ranks: list[int], path: Path) ->
             "ntn_total_time_mean,ntn_total_time_std,"
             "gtn_total_time_mean,gtn_total_time_std,"
             "ntn_quality,gtn_quality,"
-            "faster_to_best,faster_total,ntn_n_seeds,gtn_n_seeds\n"
+            "faster_to_best,faster_total,"
+            "ntn_n_seeds,gtn_n_seeds,"
+            "ntn_singular,gtn_singular\n"
         )
         for rank in ranks:
             n = agg.get(("ntn", rank))
@@ -359,7 +381,8 @@ def write_csv(agg: dict[tuple[str, int], dict], ranks: list[int], path: Path) ->
                 f"{g['total_time_mean']:.8g},{g['total_time_std']:.8g},"
                 f"{n['quality_mean']:.8g},{g['quality_mean']:.8g},"
                 f"{faster_to_best},{faster_total},"
-                f"{n['n_seeds']},{g['n_seeds']}\n"
+                f"{n['n_seeds']},{g['n_seeds']},"
+                f"{n['n_singular']},{g['n_singular']}\n"
             )
     print(f"Saved: {path}")
 
@@ -476,6 +499,7 @@ def render(
     ranks: list[int],
     output_path: Path,
     time_metric: str = "best",
+    png_path: Path | None = None,
 ) -> None:
     ncols = len(datasets_aggs)
     fig, axes = plt.subplots(
@@ -506,11 +530,14 @@ def render(
     fig.tight_layout(rect=(0, 0, 1, 0.90))
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    if png_path is None:
+        png_path = output_path.with_suffix(".png")
+    png_path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(output_path, bbox_inches="tight")
-    fig.savefig(output_path.with_suffix(".png"), dpi=150, bbox_inches="tight")
+    fig.savefig(png_path, dpi=150, bbox_inches="tight")
     plt.close(fig)
     print(f"Saved: {output_path}")
-    print(f"Saved: {output_path.with_suffix('.png')}")
+    print(f"Saved: {png_path}")
 
 
 def parse_args() -> argparse.Namespace:
@@ -593,6 +620,9 @@ def main() -> None:
     if not datasets:
         raise SystemExit("No datasets requested.")
 
+    pdf_dir = IMAGES_DIR / "pdf"
+    aux_dir = IMAGES_DIR / "aux"
+
     jobs = [
         Job(
             trainer=trainer,
@@ -638,7 +668,7 @@ def main() -> None:
             aggs_by_metric.setdefault(metric, []).append((dataset, agg))
             if metric == metrics[0]:
                 write_csv(
-                    agg, ranks, IMAGES_DIR / f"{OUTPUT_STEM}_{dataset}.csv"
+                    agg, ranks, aux_dir / f"{OUTPUT_STEM}_{dataset}.csv"
                 )
 
     if not aggs_by_metric:
@@ -648,20 +678,24 @@ def main() -> None:
     for metric, dataset_aggs in aggs_by_metric.items():
         suffix = metric_suffix[metric]
         for dataset, agg in dataset_aggs:
+            stem = f"{OUTPUT_STEM}_{dataset}_{suffix}"
             render(
                 [(dataset, agg)],
                 ranks,
-                IMAGES_DIR / f"{OUTPUT_STEM}_{dataset}_{suffix}.pdf",
+                pdf_dir / f"{stem}.pdf",
                 time_metric=metric,
+                png_path=aux_dir / f"{stem}.png",
             )
 
         if len(dataset_aggs) > 1:
             names = "_".join(dataset for dataset, _ in dataset_aggs)
+            stem = f"{OUTPUT_STEM}_{names}_{suffix}"
             render(
                 dataset_aggs,
                 ranks,
-                IMAGES_DIR / f"{OUTPUT_STEM}_{names}_{suffix}.pdf",
+                pdf_dir / f"{stem}.pdf",
                 time_metric=metric,
+                png_path=aux_dir / f"{stem}.png",
             )
 
 
