@@ -20,12 +20,12 @@
 #   n_patches   : 7
 #   rank_patch  : 7 (fixed)
 #   rank_pixel  : 2, 6, 10, 14, 18 (swept)
-#   trainers    : ntn (N) and gtn (G)
+#   trainers    : ntn (N) only
 #   seeds       : 42, 10090, 32874
 #
-# Two array tasks only:
-#   task 1 = NTN, all 5 ranks x 3 seeds = 15 sequential runs
-#   task 2 = GTN, all 5 ranks x 3 seeds = 15 sequential runs
+# Single trainer only: NTN, all 5 ranks x 3 seeds = 15 sequential runs.
+# This is submitted as a plain (non-array) job; add "gtn" to TRAINERS and
+# submit as an array if you also want the GTN sweep.
 #
 # Results go under:
 #   param_time_plots_runs_gpu/{trainer}/MNIST/cmpo2/L3_rp{R}_rpa7_seed{seed}
@@ -58,18 +58,19 @@ mkdir -p logs
 TRAINERS=(ntn)
 NUM_EXPERIMENTS=${#TRAINERS[@]}
 
-if [ -z "${LSB_JOBINDEX:-}" ]; then
-    echo "This script is meant to run as an LSF array (bsub)." >&2
-    echo "Set LSB_JOBINDEX=1..${NUM_EXPERIMENTS} to run a single job." >&2
+# LSF sets LSB_JOBINDEX=0 for a plain (non-array) job and leaves it unset
+# when run directly, so both map to the first (and only) task.
+JOB_INDEX="${LSB_JOBINDEX:-1}"
+if [ "$JOB_INDEX" -eq 0 ]; then
+    JOB_INDEX=1
+fi
+
+if (( JOB_INDEX < 1 || JOB_INDEX > NUM_EXPERIMENTS )); then
+    echo "Array index ${JOB_INDEX} outside 1..${NUM_EXPERIMENTS}" >&2
     exit 1
 fi
 
-IDV=$((LSB_JOBINDEX - 1))
-if (( IDV < 0 || IDV >= NUM_EXPERIMENTS )); then
-    echo "Array index ${LSB_JOBINDEX} outside 1..${NUM_EXPERIMENTS}" >&2
-    exit 1
-fi
-
+IDV=$((JOB_INDEX - 1))
 TRAINER=${TRAINERS[$IDV]}
 
 SEEDS="${SEEDS:-42,10090,32874}"
@@ -112,7 +113,7 @@ raise SystemExit(0 if ok else 1)
 PY
 }
 
-echo "Task ${LSB_JOBINDEX}/${NUM_EXPERIMENTS}: trainer=${TRAINER} ranks=${RANKS} seeds=${SEEDS} data=${DATA_DIR}"
+echo "Task ${JOB_INDEX}/${NUM_EXPERIMENTS}: trainer=${TRAINER} ranks=${RANKS} seeds=${SEEDS} data=${DATA_DIR}"
 echo "Per-run timeout: ${RUN_TIMEOUT}s | NTN patience: ${PATIENCE} | path cap: ${QUIMB_CONTRACT_MAX_TIME}s"
 
 for rank in ${RANKS//,/ }; do
