@@ -1,0 +1,31 @@
+\documentclass{article}
+\usepackage{amsmath,booktabs,longtable}
+\usepackage{graphicx}
+\usepackage[margin=1in]{geometry}
+\begin{document}
+
+\section*{Degree-3 MMPO2 polynomial on the Real Estate Valuation data}
+
+This document reports the exact polynomial represented by a degree-3 MMPO2 trained on the six-feature UCI Real Estate Valuation dataset.  The inputs are standardised, $x_i=(\tilde{x}_i-\mu_i)/\sigma_i$.  The full polynomial is split into its constant, linear, quadratic and cubic parts.  A pruned version is obtained by greedy backward elimination with the coefficients held fixed: starting from the full polynomial, the term whose deletion increases the fit-split SSE the least is removed at each step, and pruning stops at fit $R^2\ge 0.65$.  The retained polynomial has 48 of 84 coefficients, with fit $R^2=0.655$ and test $R^2=0.692$ (full polynomial: fit $R^2=0.739$, test $R^2=0.729$).
+
+\section*{Polynomials}
+\subsection*{Full polynomial}
+\input{polynomial.tex}
+
+\subsection*{Pruned polynomial}
+\input{polynomial_pruned.tex}
+
+\section*{Plots}
+\input{figures.tex}
+
+\section*{Tables}
+\subsection*{Feature standardisation}
+\input{features.tex}
+
+\subsection*{Retained coefficients}
+\input{pruned_coefficients.tex}
+
+% The full coefficient table is large and is therefore commented out.
+% \subsection*{All coefficients}
+% \input{coefficients.tex}
+\end{document}
