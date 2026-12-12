@@ -118,10 +118,28 @@ def _get_contract_strategy():
                    f"Valid options: flops, write, combo")
         minimize = "flops"
     
+    # Path search budget. The historical default, "rate:1e8", is proportional
+    # to the estimated contraction flops and can therefore become hours for a
+    # single bad contraction. A numeric value is a hard wall-clock cap in
+    # seconds; the default keeps the old behaviour for backwards
+    # comparability, and sweeps can set QUIMB_CONTRACT_MAX_TIME explicitly.
+    max_time_raw = os.environ.get("QUIMB_CONTRACT_MAX_TIME", "rate:1e8")
+    if max_time_raw.strip().lower() in {"", "none", "off", "0"}:
+        max_time = None
+    else:
+        try:
+            max_time = float(max_time_raw)
+        except ValueError:
+            max_time = max_time_raw
+    if "QUIMB_CONTRACT_MAX_TIME" in os.environ:
+        # log.info is emitted before Hydra configures logging, so make the
+        # effective value visible in the per-run log.
+        print(f"Contraction path max_time: {max_time!r}")
+
     return ctg.ReusableHyperOptimizer(
         minimize=minimize,          # Optimize for fastest contraction by default
         reconf_opts={},             # Enable subtree reconfiguration
-        max_time="rate:1e8",        # Only spend time on hard contractions
+        max_time=max_time,          # Hard cap (s) or legacy "rate:..." budget
         hash_method="b",            # Hash up to index permutation for max reuse
         directory=True,             # Cache paths to disk
         progbar=False,

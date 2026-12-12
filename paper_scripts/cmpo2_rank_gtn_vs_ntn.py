@@ -427,46 +427,45 @@ def _draw_panel(
     for rank in ranks:
         n = agg.get(("ntn", rank))
         g = agg.get(("gtn", rank))
-        if n is None and g is None:
+        # Only plot ranks where both trainers have results, so extra GTN
+        # (or NTN) runs never show up as an unpaired point.
+        if n is None or g is None:
             continue
 
-        if n is not None and g is not None:
-            line_color = (
-                FASTER_N_COLOR if n["time_mean"] < g["time_mean"]
-                else FASTER_G_COLOR
-            )
-            ax.plot(
-                [n["time_mean"], g["time_mean"]],
-                [n["n_parameters"], g["n_parameters"]],
-                color=line_color,
-                linewidth=2.2,
-                alpha=0.85,
-                zorder=1,
-                solid_capstyle="round",
-            )
+        line_color = (
+            FASTER_N_COLOR if n["time_mean"] < g["time_mean"]
+            else FASTER_G_COLOR
+        )
+        ax.plot(
+            [n["time_mean"], g["time_mean"]],
+            [n["n_parameters"], g["n_parameters"]],
+            color=line_color,
+            linewidth=2.2,
+            alpha=0.85,
+            zorder=1,
+            solid_capstyle="round",
+        )
 
-        if n is not None:
-            ax.scatter(
-                n["time_mean"],
-                n["n_parameters"],
-                s=78,
-                marker="o",
-                facecolors=N_COLOR,
-                edgecolors=N_COLOR,
-                linewidths=1.0,
-                zorder=3,
-            )
-        if g is not None:
-            ax.scatter(
-                g["time_mean"],
-                g["n_parameters"],
-                s=78,
-                marker="o",
-                facecolors="white",
-                edgecolors=G_COLOR,
-                linewidths=1.7,
-                zorder=3,
-            )
+        ax.scatter(
+            n["time_mean"],
+            n["n_parameters"],
+            s=78,
+            marker="o",
+            facecolors=N_COLOR,
+            edgecolors=N_COLOR,
+            linewidths=1.0,
+            zorder=3,
+        )
+        ax.scatter(
+            g["time_mean"],
+            g["n_parameters"],
+            s=78,
+            marker="o",
+            facecolors="white",
+            edgecolors=G_COLOR,
+            linewidths=1.7,
+            zorder=3,
+        )
 
         # Rank labels are intentionally omitted: they overflowed the axes at
         # the top ranks. The rank is still recoverable from the CSV.
